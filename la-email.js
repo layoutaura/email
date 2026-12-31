@@ -276,10 +276,11 @@
     }
 
     async openMessage(uid) {
+      const uidStr = String(uid ?? '');
       // Ignore duplicate clicks on the message that is already loading
-      if (this._loadingUid === uid) return;
-      const cacheKey = `${this._page}:${uid}`;
-      const listItem = this._items.find((it) => it.uid === uid);
+      if (this._loadingUid === uidStr) return;
+      const cacheKey = `${this._page}:${uidStr}`;
+      const listItem = this._items.find((it) => String(it.uid) === uidStr);
 
       // 1. Instant optimistic selection (0ms feedback — never feels dead!)
       this._composing = false;
@@ -288,7 +289,7 @@
         if (this._msgAbort) this._msgAbort.abort();
         this._loadingUid = null;
         this._selected = this._msgCache.get(cacheKey);
-        this._items = this._items.map((it) => (it.uid === uid ? { ...it, seen: true } : it));
+        this._items = this._items.map((it) => (String(it.uid) === uidStr ? { ...it, seen: true } : it));
         this.render();
         return;
       }
@@ -296,9 +297,9 @@
       if (this._msgAbort) this._msgAbort.abort();
       const ctrl = new AbortController();
       this._msgAbort = ctrl;
-      this._loadingUid = uid;
+      this._loadingUid = uidStr;
       this._selected = {
-        uid,
+        uid: uidStr,
         subject: (listItem && listItem.subject) || 'Loading…',
         from: (listItem && listItem.from) || '',
         to: (listItem && listItem.to) || this._emailAddr,
@@ -309,11 +310,11 @@
         html: '',
         text: '',
       };
-      this._items = this._items.map((it) => (it.uid === uid ? { ...it, seen: true } : it));
+      this._items = this._items.map((it) => (String(it.uid) === uidStr ? { ...it, seen: true } : it));
       this.render();
 
       try {
-        const params = new URLSearchParams({ folder: this._page, uid: String(uid) });
+        const params = new URLSearchParams({ folder: this._page, uid: uidStr });
         const res = await fetch(`${this._apiBase}/mailbox/message?${params.toString()}`, {
           headers: this._headers(),
           credentials: 'include',
@@ -342,27 +343,28 @@
     }
 
     async runAction(uid, action, extra = {}) {
+      const uidStr = String(uid ?? '');
       // Save snapshot for rollback if backend fails
       const prevItems = this._items;
       const prevSelected = this._selected;
-      const cacheKey = `${this._page}:${uid}`;
+      const cacheKey = `${this._page}:${uidStr}`;
 
       // 1. Apply optimistically in 0ms!
       if (action === 'move' || action === 'delete') {
-        this._items = this._items.filter((i) => i.uid !== uid);
+        this._items = this._items.filter((i) => String(i.uid) !== uidStr);
         this._msgCache.delete(cacheKey);
-        if (this._selected && this._selected.uid === uid) this._selected = null;
+        if (this._selected && String(this._selected.uid) === uidStr) this._selected = null;
         this._flashNotice(action === 'delete' ? 'Deleted permanently' : 'Moved to Trash', 2200);
       } else if (action === 'star' || action === 'unstar') {
         const flagged = action === 'star';
-        this._items = this._items.map((i) => (i.uid === uid ? { ...i, flagged } : i));
-        if (this._selected && this._selected.uid === uid) this._selected = { ...this._selected, flagged };
+        this._items = this._items.map((i) => (String(i.uid) === uidStr ? { ...i, flagged } : i));
+        if (this._selected && String(this._selected.uid) === uidStr) this._selected = { ...this._selected, flagged };
         if (this._msgCache.has(cacheKey)) {
           this._msgCache.set(cacheKey, { ...this._msgCache.get(cacheKey), flagged });
         }
         this.render();
       } else if (action === 'mark_unread') {
-        this._items = this._items.map((i) => (i.uid === uid ? { ...i, seen: false } : i));
+        this._items = this._items.map((i) => (String(i.uid) === uidStr ? { ...i, seen: false } : i));
         this._flashNotice('Marked unread', 1800);
       }
 
@@ -711,13 +713,13 @@
       this.shadowRoot.querySelectorAll('.row[data-uid]').forEach((row) =>
         row.addEventListener('click', (e) => {
           if (e.target.closest('.star-btn')) return;
-          this.openMessage(Number(row.dataset.uid));
+          this.openMessage(String(row.dataset.uid));
         })
       );
       this.shadowRoot.querySelectorAll('.star-btn').forEach((sb) =>
         sb.addEventListener('click', (e) => {
           e.stopPropagation();
-          this.runAction(Number(sb.dataset.star), sb.dataset.flagged === '1' ? 'unstar' : 'star');
+          this.runAction(String(sb.dataset.star), sb.dataset.flagged === '1' ? 'unstar' : 'star');
         })
       );
       this.shadowRoot.getElementById('replyBtn')?.addEventListener('click', () => {
