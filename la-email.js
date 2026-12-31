@@ -688,7 +688,7 @@
             <main class="reader-pane">${readerHtml}</main>
           </div>
           ${composeHtml}
-          ${this._showBranding ? `<div class="foot"><span>Encrypted &amp; Sandboxed</span><a href="https://layoutaura.com" target="_blank" rel="noopener">Powered by LayoutAura</a></div>` : ''}
+          ${this._showBranding ? `<div class="foot"><span></span><a href="https://layoutaura.com" target="_blank" rel="noopener">Powered by LayoutAura</a></div>` : ''}
         </div>
       `;
 
