@@ -105,6 +105,52 @@
       this._msgAbort = null;
       this._msgCache = new Map();
       this._loadingUid = null;
+      this._filter = 'all';
+      this._onKeyDown = (e) => {
+        const tag = (e.composedPath && e.composedPath()[0] && e.composedPath()[0].tagName) || '';
+        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) {
+          if (e.key === 'Escape' && this._composing) {
+            this._composing = false;
+            this.render();
+          }
+          return;
+        }
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        const k = e.key.toLowerCase();
+        if (k === 'escape') {
+          if (this._composing) { this._composing = false; this.render(); }
+          else if (this._drawerOpen) { this._drawerOpen = false; this.render(); }
+        } else if (k === '/') {
+          e.preventDefault();
+          this.shadowRoot.getElementById('searchInput')?.focus();
+        } else if (k === 'c') {
+          e.preventDefault();
+          this._navigateFolder('compose');
+        } else if (k === 'r' && this._selected) {
+          e.preventDefault();
+          const m = String(this._selected.from || '').match(/<([^>]+)>/);
+          this._replyTo = m ? m[1] : this._selected.from;
+          this._replySubj = /^re:/i.test(this._selected.subject) ? this._selected.subject : `Re: ${this._selected.subject}`;
+          this._composing = true;
+          this.render();
+        } else if (k === 's' && this._selected) {
+          this.runAction(this._selected.uid, this._selected.flagged ? 'unstar' : 'star');
+        } else if (k === 'u' && this._selected) {
+          this.runAction(this._selected.uid, 'mark_unread');
+        } else if ((k === 'j' || k === 'k') && this._items.length > 0) {
+          const vis = this._filteredItems();
+          if (!vis.length) return;
+          const idx = this._selected ? vis.findIndex((x) => String(x.uid) === String(this._selected.uid)) : -1;
+          const nextIdx = k === 'j' ? Math.min(vis.length - 1, idx + 1) : Math.max(0, idx <= 0 ? 0 : idx - 1);
+          this.openMessage(String(vis[nextIdx].uid));
+        }
+      };
+    }
+
+    _filteredItems() {
+      if (this._filter === 'unread') return this._items.filter((i) => !i.seen);
+      if (this._filter === 'starred') return this._items.filter((i) => i.flagged);
+      return this._items;
     }
 
     get _apiBase() { return (this.getAttribute('api-base') || 'https://layoutaura.com/api').replace(/\/$/, ''); }
@@ -144,11 +190,13 @@
       const p = (this.getAttribute('page') || 'inbox').toLowerCase();
       this._page = p === 'compose' ? 'inbox' : p;
       this._composing = p === 'compose';
+      window.addEventListener('keydown', this._onKeyDown);
       this.render();
       this.loadList(1, false);
     }
 
     disconnectedCallback() {
+      window.removeEventListener('keydown', this._onKeyDown);
       if (this._listAbort) this._listAbort.abort();
       if (this._msgAbort) this._msgAbort.abort();
       if (this._noticeTimer) clearTimeout(this._noticeTimer);
@@ -418,16 +466,18 @@
 
     render() {
       const dark = this._theme === 'dark';
-      const fg = this._fg || (dark ? '#f4f4f5' : '#18181b');
-      const muted = dark ? '#a1a1aa' : '#5f6368';
-      const surface = dark ? 'rgba(24,24,27,0.72)' : 'rgba(255,255,255,0.78)';
-      const bg = this._bg || (dark ? 'linear-gradient(135deg,#09090b 0%,#111827 55%,#18181b 100%)' : 'linear-gradient(135deg,#f0f4ff 0%,#f8fafc 50%,#eef2ff 100%)');
-      const border = dark ? 'rgba(255,255,255,0.11)' : 'rgba(15,23,42,0.09)';
-      const hover = dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.045)';
-      const activePill = dark ? 'rgba(59,130,246,0.22)' : 'rgba(211,227,253,0.95)';
-      const activeText = dark ? '#93c5fd' : '#0b57d0';
-      const searchBg = dark ? 'rgba(255,255,255,0.08)' : 'rgba(234,241,251,0.88)';
+      const fg = this._fg || (dark ? '#f4f4f5' : '#0f172a');
+      const muted = dark ? '#a1a1aa' : '#64748b';
+      const surface = dark ? 'rgba(24,24,27,0.78)' : 'rgba(255,255,255,0.82)';
+      const bg = this._bg || (dark ? 'linear-gradient(135deg,#09090b 0%,#0f172a 55%,#18181b 100%)' : 'linear-gradient(135deg,#eef2ff 0%,#f8fafc 48%,#e0e7ff 100%)');
+      const border = dark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)';
+      const hover = dark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.045)';
+      const activePill = dark ? 'rgba(59,130,246,0.22)' : 'rgba(219,234,254,0.95)';
+      const activeText = dark ? '#93c5fd' : '#1d4ed8';
+      const searchBg = dark ? 'rgba(255,255,255,0.08)' : 'rgba(234,241,251,0.92)';
       const unreadCount = this._items.filter((i) => !i.seen).length;
+      const visibleItems = this._filteredItems();
+      const folderLabel = (FOLDERS.find(([id]) => id === this._page) || [this._page, this._page])[1];
 
       const brandTitle = this._mailboxTitle || this._brandName || this._emailAddr || 'Mailbox';
       const showX = this._showBranding && (this._brandName || this._mailboxTitle);
@@ -440,16 +490,31 @@
         </button>
       `).join('');
 
+      const skeletonHtml = Array.from({ length: 6 }).map(() => `
+        <div class="skel-row">
+          <div class="skel-av"></div>
+          <div class="skel-body">
+            <div class="skel-line w60"></div>
+            <div class="skel-line w90"></div>
+          </div>
+        </div>
+      `).join('');
+
       const listHtml = this._loading && this._items.length === 0
-        ? `<div class="empty">Loading your mailbox…</div>`
-        : this._items.length === 0
-        ? `<div class="empty">${this._error ? esc(this._error) : 'Your folder is empty — all caught up!'}</div>`
-        : this._items.map((it) => {
-          const isSel = this._selected && this._selected.uid === it.uid;
+        ? skeletonHtml
+        : visibleItems.length === 0
+        ? `<div class="empty">
+             <div class="empty-ico">${this._error ? '⚠️' : '🎉'}</div>
+             <div class="empty-title">${this._error ? 'Could not load folder' : (this._filter === 'all' ? 'All caught up!' : `No ${this._filter} messages`)}</div>
+             <div class="empty-sub">${this._error ? esc(this._error) : (this._query ? 'Try a different search query.' : 'New messages will appear here.')}</div>
+           </div>`
+        : visibleItems.map((it) => {
+          const isSel = this._selected && String(this._selected.uid) === String(it.uid);
           const col = avatarColor(it.from);
           const lbl = senderLabel(it.from);
           return `
-            <div class="row ${isSel ? 'sel' : ''} ${it.seen ? 'seen' : 'unread'}" data-uid="${it.uid}">
+            <div class="row ${isSel ? 'sel' : ''} ${it.seen ? 'seen' : 'unread'}" data-uid="${esc(String(it.uid))}">
+              ${!it.seen ? '<span class="u-dot" aria-label="Unread"></span>' : '<span class="u-dot empty-dot"></span>'}
               <div class="avatar" style="background:${col};">${esc(initials(lbl))}</div>
               <div class="row-body">
                 <div class="row-line">
@@ -458,17 +523,23 @@
                 </div>
                 <div class="subj">${esc(it.subject || '(No subject)')}</div>
               </div>
-              <button type="button" class="star-btn ${it.flagged ? 'on' : ''}" data-star="${it.uid}" data-flagged="${it.flagged ? '1' : '0'}" title="Star">${it.flagged ? '★' : '☆'}</button>
+              <button type="button" class="star-btn ${it.flagged ? 'on' : ''}" data-star="${esc(String(it.uid))}" data-flagged="${it.flagged ? '1' : '0'}" title="${it.flagged ? 'Unstar' : 'Star'}">${it.flagged ? '★' : '☆'}</button>
             </div>
           `;
         }).join('');
+
+      const attachmentsHtml = (this._selected && Array.isArray(this._selected.attachments) && this._selected.attachments.length > 0)
+        ? `<div class="att-bar">${this._selected.attachments.map((att) =>
+            `<span class="att-pill">📎 ${esc(att.filename || 'attachment')}${att.size ? ` <small>${Math.max(1, Math.round(att.size / 1024))} KB</small>` : ''}</span>`
+          ).join('')}</div>`
+        : '';
 
       const readerHtml = this._selected
         ? `<div class="reader">
              <div class="reader-bar">
                <button type="button" class="icon-btn back-list" id="backToList" title="Back to list">← Back</button>
                <div class="r-btns">
-                 <button type="button" class="chip" id="replyBtn">↩ Reply</button>
+                 <button type="button" class="chip primary" id="replyBtn">↩ Reply</button>
                  <button type="button" class="chip" id="unreadBtn">Mark Unread</button>
                  <button type="button" class="chip" id="starReaderBtn">${this._selected.flagged ? '★ Starred' : '☆ Star'}</button>
                  <button type="button" class="chip danger" id="trashBtn">${this._page === 'trash' ? 'Delete' : 'Trash'}</button>
@@ -483,17 +554,18 @@
                    <div class="r-meta">to ${esc(this._selected.to || this._emailAddr)} • ${esc(this._selected.date)}</div>
                  </div>
                </div>
+               ${attachmentsHtml}
              </div>
              <div class="frame-wrap">
                ${this._selected._loading
-                 ? `<div class="empty" style="width:100%;display:flex;align-items:center;justify-content:center;gap:8px;">Loading message body…</div>`
+                 ? `<div class="empty" style="width:100%;display:flex;align-items:center;justify-content:center;gap:8px;"><span class="spinner"></span> Loading message body…</div>`
                  : `<iframe class="mail-frame" sandbox="" referrerpolicy="no-referrer" srcdoc="${esc(this._selected.html || `<pre style="font-family:Inter,sans-serif;white-space:pre-wrap;padding:16px;font-size:13.5px;line-height:1.6;">${esc(this._selected.text || '')}</pre>`)}"></iframe>`}
              </div>
            </div>`
         : `<div class="empty reader-empty">
              <div class="empty-ico">✉️</div>
              <div class="empty-title">Select a message to read</div>
-             <div class="empty-sub">HTML emails render safely inside an isolated sandbox.</div>
+             <div class="empty-sub">Shortcuts: <kbd>j</kbd>/<kbd>k</kbd> move • <kbd>s</kbd> star • <kbd>r</kbd> reply • <kbd>c</kbd> compose • <kbd>/</kbd> search</div>
            </div>`;
 
       const composeHtml = this._composing
@@ -507,14 +579,15 @@
                <input name="subject" type="text" required placeholder="Subject" value="${esc(this._replySubj)}" />
                <textarea name="body" rows="8" required placeholder="Write your message…"></textarea>
                <div class="compose-foot">
-                 <button type="submit" class="send-btn">Send</button>
+                 <button type="submit" class="send-btn">Send ↗</button>
                  <span class="compose-hint">${esc(this._emailAddr)}</span>
                </div>
              </form>
            </div>`
         : '';
 
-      const prevScroll = this.shadowRoot.querySelector('.list')?.scrollTop || 0;
+      const prevScroll = this.shadowRoot.querySelector('.list-scroll')?.scrollTop || 0;
+      const fullVp = this._hostedMode;
       this.shadowRoot.innerHTML = `
         <style>
           *, *::before, *::after { box-sizing: border-box; }
@@ -527,8 +600,10 @@
             overflow: hidden;
             display: flex;
             flex-direction: column;
-            min-height: 600px;
-            box-shadow: ${dark ? '0 20px 60px rgba(0,0,0,0.45)' : '0 18px 50px rgba(15,23,42,0.09)'};
+            min-height: ${fullVp ? 'calc(100vh - 24px)' : '620px'};
+            height: ${fullVp ? 'calc(100vh - 24px)' : 'auto'};
+            max-height: ${fullVp ? 'calc(100vh - 24px)' : '86vh'};
+            box-shadow: ${dark ? '0 24px 64px rgba(0,0,0,0.48)' : '0 20px 54px rgba(15,23,42,0.09)'};
           }
           .topbar {
             display: flex; align-items: center; gap: 10px;
@@ -538,19 +613,27 @@
             -webkit-backdrop-filter: blur(22px);
             border-bottom: 1px solid ${border};
             z-index: 10;
+            flex-shrink: 0;
           }
           .brand { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 14px; font-weight: 800; letter-spacing: -0.01em; }
           .brand-logo { width: 28px; height: 28px; border-radius: 9px; object-fit: cover; flex-shrink: 0; border: 1px solid ${border}; }
           .brand-badge { width: 28px; height: 28px; border-radius: 9px; background: ${esc(this._accent)}; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 13px; flex-shrink: 0; }
-          .brand-x { font-weight: 500; opacity: 0.65; font-size: 11.5px; white-space: nowrap; }
-          .search { flex: 1; max-width: 520px; display: flex; align-items: center; gap: 8px; background: ${searchBg}; border: 1px solid ${border}; border-radius: 999px; padding: 6px 14px; margin: 0 auto; }
+          .brand-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 210px; }
+          .brand-x { font-weight: 500; opacity: 0.6; font-size: 11px; white-space: nowrap; }
+          .search { flex: 1; max-width: 540px; display: flex; align-items: center; gap: 8px; background: ${searchBg}; border: 1px solid ${border}; border-radius: 999px; padding: 6px 12px; margin: 0 auto; transition: box-shadow 0.15s ease, border-color 0.15s ease; }
+          .search:focus-within { border-color: ${esc(this._accent)}; box-shadow: 0 0 0 3px ${dark ? 'rgba(59,130,246,0.22)' : 'rgba(37,99,235,0.14)'}; }
           .search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: inherit; font-size: 13px; }
-          .search button { border: 0; background: transparent; color: ${muted}; cursor: pointer; font-weight: 700; font-size: 12px; }
-          .icon-btn { border: 0; background: transparent; color: inherit; border-radius: 999px; padding: 6px 9px; cursor: pointer; font-size: 14px; font-weight: 700; text-decoration: none; }
+          .search button { border: 0; background: transparent; color: ${muted}; cursor: pointer; font-weight: 700; font-size: 12px; padding: 2px 6px; border-radius: 999px; }
+          .search button:hover { background: ${hover}; color: inherit; }
+          .top-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+          .icon-btn { border: 0; background: transparent; color: inherit; border-radius: 999px; min-width: 34px; height: 34px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; font-size: 14px; font-weight: 700; text-decoration: none; transition: background 0.14s ease; }
           .icon-btn:hover { background: ${hover}; }
+          .spinning { animation: la-spin 0.8s linear infinite; }
+          @keyframes la-spin { to { transform: rotate(360deg); } }
+          .spinner { display: inline-block; width: 15px; height: 15px; border: 2px solid ${border}; border-top-color: ${esc(this._accent)}; border-radius: 50%; animation: la-spin 0.7s linear infinite; }
           .menu-btn { display: none; }
-          .compose-top { display: none; background: ${esc(this._accent)}; color: #fff; border: 0; border-radius: 999px; padding: 7px 14px; font-size: 12px; font-weight: 700; cursor: pointer; }
-          .workspace { flex: 1; display: grid; grid-template-columns: 208px 340px 1fr; min-height: 500px; position: relative; }
+          .compose-top { display: none; background: ${esc(this._accent)}; color: #fff; border: 0; border-radius: 999px; padding: 7px 14px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+          .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: 212px 356px 1fr; position: relative; overflow: hidden; }
           .sidebar {
             padding: 12px 10px;
             background: ${surface};
@@ -558,102 +641,152 @@
             -webkit-backdrop-filter: blur(20px);
             border-right: 1px solid ${border};
             display: flex; flex-direction: column; gap: 4px;
+            overflow-y: auto;
           }
           .compose-fab {
             display: flex; align-items: center; gap: 10px;
-            width: fit-content; padding: 13px 20px; margin: 0 0 10px 4px;
+            width: 100%; justify-content: flex-start;
+            padding: 12px 18px; margin: 0 0 10px;
             border: 1px solid ${border}; border-radius: 16px;
             background: ${dark ? 'rgba(59,130,246,0.92)' : '#c2e7ff'};
             color: ${dark ? '#fff' : '#001d35'};
             font-size: 13px; font-weight: 700; cursor: pointer;
-            box-shadow: 0 4px 14px rgba(15,23,42,0.12);
+            box-shadow: 0 4px 14px rgba(15,23,42,0.10);
+            transition: transform 0.12s ease, filter 0.12s ease;
           }
-          .compose-fab:hover { filter: brightness(0.97); }
+          .compose-fab:hover { filter: brightness(0.97); transform: translateY(-1px); }
           .nav-btn {
             display: flex; align-items: center; gap: 10px; width: 100%;
-            padding: 8px 14px; border: 0; border-radius: 999px;
+            padding: 9px 14px; border: 0; border-radius: 999px;
             background: transparent; color: inherit; font-size: 13px; font-weight: 500;
-            cursor: pointer; text-align: left;
+            cursor: pointer; text-align: left; transition: background 0.12s ease;
           }
           .nav-btn:hover { background: ${hover}; }
           .nav-btn.on { background: ${activePill}; color: ${activeText}; font-weight: 700; }
           .nav-btn .ico { display: flex; align-items: center; opacity: 0.9; }
           .nav-btn .lbl { flex: 1; }
-          .nav-btn .cnt { font-size: 11px; font-weight: 800; }
-          .list {
+          .nav-btn .cnt { font-size: 11px; font-weight: 800; padding: 1px 7px; border-radius: 999px; background: ${dark ? 'rgba(255,255,255,0.12)' : 'rgba(29,78,216,0.12)'}; }
+          .kbd-tip { margin-top: auto; padding: 10px 8px 4px; font-size: 10.5px; color: ${muted}; line-height: 1.5; opacity: 0.85; }
+          kbd { font-family: ui-monospace, monospace; font-size: 10px; padding: 1px 5px; border-radius: 5px; border: 1px solid ${border}; background: ${dark ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.8)'}; }
+          .list-col {
+            display: flex; flex-direction: column; min-height: 0; min-width: 0;
             background: ${surface};
             backdrop-filter: blur(18px);
             -webkit-backdrop-filter: blur(18px);
             border-right: 1px solid ${border};
-            overflow-y: auto; max-height: 620px;
           }
+          .list-head {
+            display: flex; align-items: center; justify-content: space-between; gap: 6px;
+            padding: 9px 12px; border-bottom: 1px solid ${border}; flex-shrink: 0;
+          }
+          .list-title { font-size: 12.5px; font-weight: 800; }
+          .list-meta { font-size: 10.5px; color: ${muted}; font-weight: 600; }
+          .filter-pills { display: flex; gap: 4px; }
+          .fpill { border: 1px solid ${border}; background: transparent; color: ${muted}; border-radius: 999px; padding: 3px 9px; font-size: 10.5px; font-weight: 700; cursor: pointer; transition: all 0.12s ease; }
+          .fpill:hover { background: ${hover}; color: inherit; }
+          .fpill.on { background: ${activePill}; color: ${activeText}; border-color: transparent; }
+          .list-scroll { flex: 1; overflow-y: auto; min-height: 0; }
           .row {
-            display: flex; align-items: flex-start; gap: 10px;
-            padding: 12px 14px; border-bottom: 1px solid ${border}; cursor: pointer;
+            display: flex; align-items: flex-start; gap: 8px;
+            padding: 12px 12px 12px 8px; border-bottom: 1px solid ${border}; cursor: pointer;
             transition: background 0.12s ease;
           }
           .row:hover { background: ${hover}; }
           .row.sel { background: ${activePill}; }
+          .u-dot { width: 7px; height: 7px; border-radius: 999px; background: ${esc(this._accent)}; margin-top: 13px; flex-shrink: 0; }
+          .u-dot.empty-dot { background: transparent; }
           .row.unread .from, .row.unread .subj, .row.unread .dt { font-weight: 800; color: ${esc(fg)}; }
           .avatar { width: 34px; height: 34px; border-radius: 999px; color: #fff; font-size: 12px; font-weight: 800; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
-          .avatar.sm { width: 32px; height: 32px; font-size: 11px; }
+          .avatar.sm { width: 34px; height: 34px; font-size: 11.5px; }
           .row-body { flex: 1; min-width: 0; }
           .row-line { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
           .from { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: ${muted}; }
           .subj { font-size: 12.5px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: ${muted}; }
           .dt { font-size: 10.5px; color: ${muted}; flex-shrink: 0; }
-          .star-btn { border: 0; background: transparent; cursor: pointer; font-size: 15px; color: ${muted}; padding: 2px 0 0; opacity: 0.55; }
+          .star-btn { border: 0; background: transparent; cursor: pointer; font-size: 16px; color: ${muted}; padding: 4px; border-radius: 999px; opacity: 0.6; }
+          .star-btn:hover { background: ${hover}; opacity: 1; }
           .star-btn.on { color: #f59e0b; opacity: 1; }
-          .reader-pane { background: ${dark ? 'rgba(9,9,11,0.55)' : 'rgba(255,255,255,0.65)'}; backdrop-filter: blur(18px); display: flex; flex-direction: column; min-width: 0; }
-          .reader { display: flex; flex-direction: column; height: 100%; }
-          .reader-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; border-bottom: 1px solid ${border}; }
-          .back-list { display: none; font-size: 12px; }
+          .skel-row { display: flex; align-items: center; gap: 10px; padding: 14px; border-bottom: 1px solid ${border}; }
+          .skel-av { width: 34px; height: 34px; border-radius: 999px; background: ${hover}; flex-shrink: 0; animation: la-pulse 1.2s ease-in-out infinite; }
+          .skel-body { flex: 1; display: flex; flex-direction: column; gap: 7px; }
+          .skel-line { height: 10px; border-radius: 6px; background: ${hover}; animation: la-pulse 1.2s ease-in-out infinite; }
+          .skel-line.w60 { width: 55%; }
+          .skel-line.w90 { width: 88%; }
+          @keyframes la-pulse { 0%,100% { opacity: 0.45; } 50% { opacity: 0.95; } }
+          .reader-pane { background: ${dark ? 'rgba(9,9,11,0.58)' : 'rgba(255,255,255,0.68)'}; backdrop-filter: blur(18px); display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+          .reader { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+          .reader-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; border-bottom: 1px solid ${border}; flex-shrink: 0; }
+          .back-list { display: none; font-size: 12.5px; }
           .r-btns { display: flex; flex-wrap: wrap; gap: 6px; }
-          .chip { border: 1px solid ${border}; background: ${surface}; color: inherit; border-radius: 999px; padding: 5px 11px; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+          .chip { border: 1px solid ${border}; background: ${surface}; color: inherit; border-radius: 999px; padding: 6px 12px; font-size: 11.5px; font-weight: 600; cursor: pointer; transition: background 0.12s ease; }
           .chip:hover { background: ${hover}; }
+          .chip.primary { background: ${esc(this._accent)}; color: #fff; border-color: transparent; }
+          .chip.primary:hover { filter: brightness(0.94); }
           .chip.danger { color: #e11d48; }
-          .reader-head { padding: 16px 18px 12px; border-bottom: 1px solid ${border}; }
-          .r-subj { font-size: 18px; font-weight: 700; letter-spacing: -0.015em; }
+          .reader-head { padding: 16px 20px 12px; border-bottom: 1px solid ${border}; flex-shrink: 0; }
+          .r-subj { font-size: 18px; font-weight: 700; letter-spacing: -0.015em; line-height: 1.3; word-break: break-word; }
           .r-sender { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
-          .min0 { min-width: 0; }
+          .min0 { min-width: 0; flex: 1; }
           .r-from { font-size: 12.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-          .r-meta { font-size: 11px; color: ${muted}; }
-          .frame-wrap { flex: 1; padding: 10px; display: flex; }
-          .mail-frame { flex: 1; width: 100%; min-height: 360px; border: 1px solid ${border}; border-radius: 14px; background: #fff; }
-          .empty { padding: 48px 20px; text-align: center; font-size: 13px; color: ${muted}; }
-          .empty-ico { font-size: 36px; margin-bottom: 8px; opacity: 0.7; }
+          .r-meta { font-size: 11px; color: ${muted}; margin-top: 2px; word-break: break-word; }
+          .att-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+          .att-pill { font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 999px; border: 1px solid ${border}; background: ${surface}; }
+          .att-pill small { color: ${muted}; margin-left: 4px; }
+          .frame-wrap { flex: 1; min-height: 0; padding: 10px; display: flex; }
+          .mail-frame { flex: 1; width: 100%; height: 100%; min-height: 320px; border: 1px solid ${border}; border-radius: 14px; background: #fff; }
+          .empty { padding: 48px 20px; text-align: center; font-size: 13px; color: ${muted}; margin: auto; }
+          .empty-ico { font-size: 36px; margin-bottom: 8px; opacity: 0.78; }
           .empty-title { font-size: 14px; font-weight: 700; color: ${esc(fg)}; }
-          .empty-sub { font-size: 12px; margin-top: 4px; }
-          .toast { padding: 8px 14px; font-size: 12px; font-weight: 600; background: #ecfdf5; color: #065f46; border-bottom: 1px solid ${border}; }
-          .err { padding: 8px 14px; font-size: 12px; font-weight: 600; background: #fef2f2; color: #991b1b; border-bottom: 1px solid ${border}; }
-          .compose-dock { position: absolute; right: 18px; bottom: 42px; width: min(440px, calc(100% - 24px)); z-index: 30; }
-          .compose-card { background: ${dark ? '#18181b' : '#ffffff'}; border: 1px solid ${border}; border-radius: 18px; box-shadow: 0 24px 64px rgba(0,0,0,0.28); overflow: hidden; display: flex; flex-direction: column; }
+          .empty-sub { font-size: 12px; margin-top: 6px; line-height: 1.5; }
+          .toast { padding: 8px 14px; font-size: 12px; font-weight: 600; background: #ecfdf5; color: #065f46; border-bottom: 1px solid ${border}; flex-shrink: 0; }
+          .err { padding: 8px 14px; font-size: 12px; font-weight: 600; background: #fef2f2; color: #991b1b; border-bottom: 1px solid ${border}; flex-shrink: 0; }
+          .compose-dock { position: absolute; right: 18px; bottom: 42px; width: min(480px, calc(100% - 24px)); z-index: 30; }
+          .compose-card { background: ${dark ? '#18181b' : '#ffffff'}; border: 1px solid ${border}; border-radius: 18px; box-shadow: 0 24px 64px rgba(0,0,0,0.32); overflow: hidden; display: flex; flex-direction: column; }
           .compose-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: ${dark ? '#27272a' : '#f2f6fc'}; font-size: 12.5px; font-weight: 700; }
-          .compose-card input { width: 100%; border: 0; border-bottom: 1px solid ${border}; padding: 10px 14px; background: transparent; color: inherit; font-size: 13px; outline: 0; }
-          .compose-card textarea { width: 100%; border: 0; padding: 12px 14px; background: transparent; color: inherit; font-family: inherit; font-size: 13px; outline: 0; resize: vertical; }
+          .compose-card input { width: 100%; border: 0; border-bottom: 1px solid ${border}; padding: 11px 14px; background: transparent; color: inherit; font-size: 13px; outline: 0; }
+          .compose-card textarea { width: 100%; border: 0; padding: 12px 14px; background: transparent; color: inherit; font-family: inherit; font-size: 13px; outline: 0; resize: vertical; min-height: 160px; }
           .compose-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-top: 1px solid ${border}; }
-          .send-btn { background: ${esc(this._accent)}; color: #fff; border: 0; border-radius: 999px; padding: 8px 20px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+          .send-btn { background: ${esc(this._accent)}; color: #fff; border: 0; border-radius: 999px; padding: 9px 22px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
           .compose-hint { font-size: 10.5px; color: ${muted}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-          .foot { padding: 7px 14px; border-top: 1px solid ${border}; background: ${surface}; font-size: 10.5px; color: ${muted}; display: flex; justify-content: space-between; gap: 8px; }
+          .foot { padding: 6px 14px; border-top: 1px solid ${border}; background: ${surface}; font-size: 10.5px; color: ${muted}; display: flex; justify-content: space-between; gap: 8px; flex-shrink: 0; }
           .foot a { color: inherit; font-weight: 700; text-decoration: none; }
           .scrim { display: none; }
 
+          @media (max-width: 1200px) {
+            .workspace { grid-template-columns: 186px 300px 1fr; }
+            .kbd-tip { display: none; }
+            .brand-text { max-width: 145px; }
+          }
+
           @media (max-width: 900px) {
+            .shell { height: ${fullVp ? 'calc(100vh - 16px)' : 'auto'}; max-height: none; min-height: ${fullVp ? 'calc(100vh - 16px)' : '560px'}; border-radius: ${fullVp ? '16px' : esc(this._radius)}; }
             .menu-btn { display: inline-flex; }
             .compose-top { display: inline-flex; }
             .brand-x { display: none; }
             .workspace { grid-template-columns: 1fr; }
             .sidebar {
-              position: absolute; inset: 0 auto 0 0; width: 230px; z-index: 25;
+              position: absolute; inset: 0 auto 0 0; width: 248px; z-index: 25;
               transform: translateX(${this._drawerOpen ? '0' : '-105%'});
               transition: transform 0.2s ease;
-              box-shadow: 12px 0 40px rgba(0,0,0,0.2);
+              box-shadow: 12px 0 40px rgba(0,0,0,0.24);
             }
-            .scrim { display: ${this._drawerOpen ? 'block' : 'none'}; position: absolute; inset: 0; background: rgba(0,0,0,0.35); z-index: 20; }
-            .list { display: ${this._selected ? 'none' : 'block'}; max-height: none; border-right: 0; }
+            .scrim { display: ${this._drawerOpen ? 'block' : 'none'}; position: absolute; inset: 0; background: rgba(0,0,0,0.38); backdrop-filter: blur(2px); z-index: 20; }
+            .list-col { display: ${this._selected ? 'none' : 'flex'}; border-right: 0; }
             .reader-pane { display: ${this._selected ? 'flex' : 'none'}; }
             .back-list { display: inline-flex; }
             .compose-dock { position: fixed; inset: auto 10px 10px 10px; width: auto; }
+            .row { padding: 13px 12px 13px 8px; }
+          }
+
+          @media (max-width: 600px) {
+            .topbar { flex-wrap: wrap; gap: 8px; padding: 10px; }
+            .search { order: 3; flex: 1 1 100%; max-width: none; }
+            .top-actions { margin-left: auto; }
+            .brand-text { max-width: 130px; }
+            .reader-head { padding: 14px; }
+            .r-subj { font-size: 16px; }
+            .frame-wrap { padding: 6px; }
+            .chip { padding: 7px 11px; }
           }
         </style>
         <div class="shell">
@@ -664,16 +797,19 @@
               ${this._brandLogo
                 ? `<img class="brand-logo" src="${esc(this._brandLogo)}" alt="${esc(brandTitle)}" />`
                 : `<div class="brand-badge">${esc(initials(brandTitle).slice(0, 1))}</div>`}
-              <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(brandTitle)}</span>
+              <span class="brand-text">${esc(brandTitle)}</span>
               ${showX ? `<span class="brand-x">× LayoutAura</span>` : ''}
             </div>
             <form class="search" id="searchForm">
               <span>🔍</span>
-              <input name="q" placeholder="Search mail" value="${esc(this._query)}" />
+              <input id="searchInput" name="q" placeholder="Search mail (press /)" value="${esc(this._query)}" />
+              ${this._query ? `<button type="button" id="clearSearchBtn" title="Clear search">✕</button>` : ''}
               <button type="submit">Go</button>
             </form>
-            <button type="button" class="icon-btn" id="refreshBtn" title="Refresh">↻</button>
-            <button type="button" class="compose-top" id="composeTopBtn">+ Compose</button>
+            <div class="top-actions">
+              <button type="button" class="icon-btn" id="refreshBtn" title="Refresh"><span class="${this._loading ? 'spinning' : ''}">↻</span></button>
+              <button type="button" class="compose-top" id="composeTopBtn">+ Compose</button>
+            </div>
           </div>
           ${this._notice ? `<div class="toast">${esc(this._notice)}</div>` : ''}
           ${this._error ? `<div class="err">${esc(this._error)}</div>` : ''}
@@ -682,10 +818,29 @@
             <aside class="sidebar">
               <button type="button" class="compose-fab" id="composeBtn">✏️ <span>Compose</span></button>
               ${navHtml}
+              <div class="kbd-tip">
+                <strong>Shortcuts</strong><br/>
+                <kbd>c</kbd> compose • <kbd>/</kbd> search<br/>
+                <kbd>j</kbd>/<kbd>k</kbd> move • <kbd>s</kbd> star<br/>
+                <kbd>r</kbd> reply • <kbd>u</kbd> unread
+              </div>
             </aside>
-            <section class="list">
-              ${listHtml}
-              ${this._hasMore ? `<div style="padding:10px;"><button type="button" class="chip" style="width:100%;" id="loadMoreBtn">Load more</button></div>` : ''}
+            <section class="list-col">
+              <div class="list-head">
+                <div>
+                  <span class="list-title">${esc(folderLabel)}</span>
+                  <span class="list-meta"> • ${visibleItems.length}${unreadCount > 0 && this._page === 'inbox' ? ` (${unreadCount} unread)` : ''}</span>
+                </div>
+                <div class="filter-pills">
+                  <button type="button" class="fpill ${this._filter === 'all' ? 'on' : ''}" data-filter="all">All</button>
+                  <button type="button" class="fpill ${this._filter === 'unread' ? 'on' : ''}" data-filter="unread">Unread</button>
+                  <button type="button" class="fpill ${this._filter === 'starred' ? 'on' : ''}" data-filter="starred">★</button>
+                </div>
+              </div>
+              <div class="list-scroll">
+                ${listHtml}
+                ${this._hasMore ? `<div style="padding:10px;"><button type="button" class="chip" style="width:100%;" id="loadMoreBtn">Load more</button></div>` : ''}
+              </div>
             </section>
             <main class="reader-pane">${readerHtml}</main>
           </div>
@@ -697,9 +852,13 @@
       this.shadowRoot.getElementById('menuBtn')?.addEventListener('click', () => { this._drawerOpen = !this._drawerOpen; this.render(); });
       this.shadowRoot.getElementById('scrim')?.addEventListener('click', () => { this._drawerOpen = false; this.render(); });
       this.shadowRoot.getElementById('refreshBtn')?.addEventListener('click', () => this.loadList(1, false));
+      this.shadowRoot.getElementById('clearSearchBtn')?.addEventListener('click', () => { this._query = ''; this.loadList(1, false); });
       this.shadowRoot.getElementById('backToList')?.addEventListener('click', () => { this._selected = null; this.render(); });
       this.shadowRoot.querySelectorAll('[data-folder]').forEach((b) =>
         b.addEventListener('click', () => this._navigateFolder(b.dataset.folder))
+      );
+      this.shadowRoot.querySelectorAll('[data-filter]').forEach((b) =>
+        b.addEventListener('click', () => { this._filter = b.dataset.filter; this.render(); })
       );
       this.shadowRoot.getElementById('composeBtn')?.addEventListener('click', () => this._navigateFolder('compose'));
       this.shadowRoot.getElementById('composeTopBtn')?.addEventListener('click', () => this._navigateFolder('compose'));
@@ -744,7 +903,7 @@
         e.preventDefault();
         this.sendEmail(e.target.to.value.trim(), e.target.subject.value.trim(), e.target.body.value);
       });
-      const nextList = this.shadowRoot.querySelector('.list');
+      const nextList = this.shadowRoot.querySelector('.list-scroll');
       if (nextList && prevScroll > 0) nextList.scrollTop = prevScroll;
     }
   }
