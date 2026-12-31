@@ -1,6 +1,6 @@
 /**
- * LayoutAura Embeddable Mailbox UI (<la-email>) v2.0.0
- * Gmail-inspired Glassmorphism UI • Zero dependencies • Shadow DOM
+ * LayoutAura Embeddable Mailbox UI (<la-email>) v2.0.1
+ * Instant optimistic UI • In-memory message cache • Scroll preservation
  * Sandboxed <iframe sandbox="" referrerpolicy="no-referrer"> HTML reader
  * Permanent CDN: https://cdn.jsdelivr.net/gh/layoutaura/email@main/la-email.js
  *
@@ -103,6 +103,8 @@
       this._noticeTimer = null;
       this._listAbort = null;
       this._msgAbort = null;
+      this._msgCache = new Map();
+      this._loadingUid = null;
     }
 
     get _apiBase() { return (this.getAttribute('api-base') || 'https://layoutaura.com/api').replace(/\/$/, ''); }
@@ -274,11 +276,42 @@
     }
 
     async openMessage(uid) {
+      // Ignore duplicate clicks on the message that is already loading
+      if (this._loadingUid === uid) return;
+      const cacheKey = `${this._page}:${uid}`;
+      const listItem = this._items.find((it) => it.uid === uid);
+
+      // 1. Instant optimistic selection (0ms feedback — never feels dead!)
+      this._composing = false;
+      this._error = '';
+      if (this._msgCache.has(cacheKey)) {
+        if (this._msgAbort) this._msgAbort.abort();
+        this._loadingUid = null;
+        this._selected = this._msgCache.get(cacheKey);
+        this._items = this._items.map((it) => (it.uid === uid ? { ...it, seen: true } : it));
+        this.render();
+        return;
+      }
+
       if (this._msgAbort) this._msgAbort.abort();
       const ctrl = new AbortController();
       this._msgAbort = ctrl;
-      this._composing = false;
-      this._error = '';
+      this._loadingUid = uid;
+      this._selected = {
+        uid,
+        subject: (listItem && listItem.subject) || 'Loading…',
+        from: (listItem && listItem.from) || '',
+        to: (listItem && listItem.to) || this._emailAddr,
+        date: (listItem && listItem.date) || '',
+        flagged: Boolean(listItem && listItem.flagged),
+        seen: true,
+        _loading: true,
+        html: '',
+        text: '',
+      };
+      this._items = this._items.map((it) => (it.uid === uid ? { ...it, seen: true } : it));
+      this.render();
+
       try {
         const params = new URLSearchParams({ folder: this._page, uid: String(uid) });
         const res = await fetch(`${this._apiBase}/mailbox/message?${params.toString()}`, {
@@ -290,19 +323,50 @@
         const data = await res.json();
         if (this._msgAbort !== ctrl) return;
         if (res.ok && data.ok) {
+          this._msgCache.set(cacheKey, data.message);
           this._selected = data.message;
-          this._items = this._items.map((it) => (it.uid === uid ? { ...it, seen: true } : it));
         } else {
           this._error = data.error || 'Could not load message.';
+          if (this._selected) this._selected = { ...this._selected, _loading: false, text: this._error };
         }
       } catch (e) {
         if (e && e.name === 'AbortError') return;
         this._error = e.message || 'Failed to open message.';
+        if (this._selected) this._selected = { ...this._selected, _loading: false, text: this._error };
+      } finally {
+        if (this._msgAbort === ctrl) {
+          this._loadingUid = null;
+          this.render();
+        }
       }
-      this.render();
     }
 
     async runAction(uid, action, extra = {}) {
+      // Save snapshot for rollback if backend fails
+      const prevItems = this._items;
+      const prevSelected = this._selected;
+      const cacheKey = `${this._page}:${uid}`;
+
+      // 1. Apply optimistically in 0ms!
+      if (action === 'move' || action === 'delete') {
+        this._items = this._items.filter((i) => i.uid !== uid);
+        this._msgCache.delete(cacheKey);
+        if (this._selected && this._selected.uid === uid) this._selected = null;
+        this._flashNotice(action === 'delete' ? 'Deleted permanently' : 'Moved to Trash', 2200);
+      } else if (action === 'star' || action === 'unstar') {
+        const flagged = action === 'star';
+        this._items = this._items.map((i) => (i.uid === uid ? { ...i, flagged } : i));
+        if (this._selected && this._selected.uid === uid) this._selected = { ...this._selected, flagged };
+        if (this._msgCache.has(cacheKey)) {
+          this._msgCache.set(cacheKey, { ...this._msgCache.get(cacheKey), flagged });
+        }
+        this.render();
+      } else if (action === 'mark_unread') {
+        this._items = this._items.map((i) => (i.uid === uid ? { ...i, seen: false } : i));
+        this._flashNotice('Marked unread', 1800);
+      }
+
+      // 2. Sync to IMAP in background; rollback only on failure
       try {
         const res = await fetch(`${this._apiBase}/mailbox/action`, {
           method: 'POST',
@@ -310,21 +374,13 @@
           credentials: 'include',
           body: JSON.stringify({ folder: this._page, uid, action, ...extra }),
         });
-        if (!res.ok) return;
-        if (action === 'move' || action === 'delete') {
-          this._items = this._items.filter((i) => i.uid !== uid);
-          if (this._selected && this._selected.uid === uid) this._selected = null;
-          this._flashNotice(action === 'delete' ? 'Deleted permanently' : 'Moved to Trash', 2500);
-        } else if (action === 'star' || action === 'unstar') {
-          const flagged = action === 'star';
-          this._items = this._items.map((i) => (i.uid === uid ? { ...i, flagged } : i));
-          if (this._selected && this._selected.uid === uid) this._selected = { ...this._selected, flagged };
-        } else if (action === 'mark_unread') {
-          this._items = this._items.map((i) => (i.uid === uid ? { ...i, seen: false } : i));
-          this._flashNotice('Marked unread', 2000);
-        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      } catch (e) {
+        this._items = prevItems;
+        this._selected = prevSelected;
+        this._error = `Action failed (${action}). Restored previous state.`;
         this.render();
-      } catch (_) {}
+      }
     }
 
     async sendEmail(to, subject, text) {
@@ -427,7 +483,9 @@
                </div>
              </div>
              <div class="frame-wrap">
-               <iframe class="mail-frame" sandbox="" referrerpolicy="no-referrer" srcdoc="${esc(this._selected.html || `<pre style="font-family:Inter,sans-serif;white-space:pre-wrap;padding:16px;font-size:13.5px;line-height:1.6;">${esc(this._selected.text || '')}</pre>`)}"></iframe>
+               ${this._selected._loading
+                 ? `<div class="empty" style="width:100%;display:flex;align-items:center;justify-content:center;gap:8px;">Loading message body…</div>`
+                 : `<iframe class="mail-frame" sandbox="" referrerpolicy="no-referrer" srcdoc="${esc(this._selected.html || `<pre style="font-family:Inter,sans-serif;white-space:pre-wrap;padding:16px;font-size:13.5px;line-height:1.6;">${esc(this._selected.text || '')}</pre>`)}"></iframe>`}
              </div>
            </div>`
         : `<div class="empty reader-empty">
@@ -454,6 +512,7 @@
            </div>`
         : '';
 
+      const prevScroll = this.shadowRoot.querySelector('.list')?.scrollTop || 0;
       this.shadowRoot.innerHTML = `
         <style>
           *, *::before, *::after { box-sizing: border-box; }
@@ -683,6 +742,8 @@
         e.preventDefault();
         this.sendEmail(e.target.to.value.trim(), e.target.subject.value.trim(), e.target.body.value);
       });
+      const nextList = this.shadowRoot.querySelector('.list');
+      if (nextList && prevScroll > 0) nextList.scrollTop = prevScroll;
     }
   }
 
